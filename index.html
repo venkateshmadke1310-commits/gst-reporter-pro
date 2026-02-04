@@ -1,0 +1,1048 @@
+I'll create a comprehensive GST Reporter Pro application. Due to the complexity, I'll create a single-page implementation that demonstrates all the features with embedded functionality.
+
+```html
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GST Reporter Pro</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/recharts@2.8.0/umd/Recharts.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        background: '#0f172a',
+                        surface: '#1e293b',
+                        border: '#334155',
+                        primary: '#3b82f6',
+                        success: '#22c55e',
+                        danger: '#ef4444',
+                        warning: '#f59e0b',
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        * {
+            scrollbar-width: thin;
+            scrollbar-color: #334155 #1e293b;
+        }
+        *::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+        *::-webkit-scrollbar-track {
+            background: #1e293b;
+        }
+        *::-webkit-scrollbar-thumb {
+            background: #334155;
+            border-radius: 4px;
+        }
+        .animate-fade-in {
+            animation: fadeIn 0.3s ease-out;
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .animate-pulse-slow {
+            animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+        }
+        .drag-active {
+            border-color: #3b82f6 !important;
+            background-color: rgba(59, 130, 246, 0.1) !important;
+        }
+        input[type="file"] {
+            display: none;
+        }
+        .toast {
+            animation: slideIn 0.3s ease-out, fadeOut 0.3s ease-out 2.7s forwards;
+        }
+        @keyframes slideIn {
+            from { transform: translateX(100%); opacity: 0; }
+            to { transform: translateX(0); opacity: 1; }
+        }
+        @keyframes fadeOut {
+            to { opacity: 0; transform: translateX(100%); }
+        }
+        .recharts-wrapper {
+            font-family: inherit !important;
+        }
+        .recharts-text {
+            fill: #94a3b8 !important;
+        }
+        .recharts-cartesian-axis-tick-value {
+            fill: #94a3b8 !important;
+        }
+        .recharts-legend-item-text {
+            color: #94a3b8 !important;
+        }
+    </style>
+</head>
+<body class="bg-background text-gray-100 min-h-screen">
+    <div id="app"></div>
+    <div id="toast-container" class="fixed top-4 right-4 z-50 space-y-2"></div>
+
+    <script>
+        // State Management
+        const state = {
+            isAuthenticated: false,
+            currentUser: null,
+            authTab: 'login',
+            sidebarOpen: true,
+            uploadedData: null,
+            processedData: null,
+            selectedGstRate: 18,
+            gstColumnDetected: false,
+            reports: [],
+            isLoading: false
+        };
+
+        // Utility Functions
+        function hashPassword(password) {
+            let hash = 0;
+            for (let i = 0; i < password.length; i++) {
+                const char = password.charCodeAt(i);
+                hash = ((hash << 5) - hash) + char;
+                hash = hash & hash;
+            }
+            return Math.abs(hash).toString(16);
+        }
+
+        function formatCurrency(amount) {
+            return '₹' + Number(amount).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        }
+
+        function formatNumber(num) {
+            return Number(num).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        }
+
+        function showToast(message, type = 'success') {
+            const container = document.getElementById('toast-container');
+            const toast = document.createElement('div');
+            toast.className = `toast px-4 py-3 rounded-lg shadow-lg flex items-center gap-2 ${
+                type === 'success' ? 'bg-success' : type === 'error' ? 'bg-danger' : 'bg-primary'
+            }`;
+            toast.innerHTML = `
+                <i data-lucide="${type === 'success' ? 'check-circle' : type === 'error' ? 'x-circle' : 'info'}" class="w-5 h-5"></i>
+                <span>${message}</span>
+            `;
+            container.appendChild(toast);
+            lucide.createIcons();
+            setTimeout(() => toast.remove(), 3000);
+        }
+
+        // Database Simulation (LocalStorage)
+        const db = {
+            getUsers() {
+                return JSON.parse(localStorage.getItem('gst_users') || '[]');
+            },
+            saveUser(user) {
+                const users = this.getUsers();
+                users.push(user);
+                localStorage.setItem('gst_users', JSON.stringify(users));
+            },
+            findUser(username) {
+                return this.getUsers().find(u => u.username === username);
+            },
+            getReports(username) {
+                const reports = JSON.parse(localStorage.getItem('gst_reports') || '[]');
+                return reports.filter(r => r.username === username);
+            },
+            saveReport(report) {
+                const reports = JSON.parse(localStorage.getItem('gst_reports') || '[]');
+                reports.push({ ...report, id: Date.now(), date: new Date().toISOString() });
+                localStorage.setItem('gst_reports', JSON.stringify(reports));
+            },
+            clearUserReports(username) {
+                const reports = JSON.parse(localStorage.getItem('gst_reports') || '[]');
+                const filtered = reports.filter(r => r.username !== username);
+                localStorage.setItem('gst_reports', JSON.stringify(filtered));
+            }
+        };
+
+        // Authentication Functions
+        function handleLogin(username, password) {
+            const user = db.findUser(username);
+            if (!user) {
+                showToast('User not found', 'error');
+                return;
+            }
+            if (user.passwordHash !== hashPassword(password)) {
+                showToast('Invalid password', 'error');
+                return;
+            }
+            state.isAuthenticated = true;
+            state.currentUser = username;
+            state.reports = db.getReports(username);
+            showToast('Login successful!', 'success');
+            render();
+        }
+
+        function handleRegister(username, password, confirmPassword) {
+            if (password !== confirmPassword) {
+                showToast('Passwords do not match', 'error');
+                return;
+            }
+            if (username.length < 3) {
+                showToast('Username must be at least 3 characters', 'error');
+                return;
+            }
+            if (password.length < 6) {
+                showToast('Password must be at least 6 characters', 'error');
+                return;
+            }
+            if (db.findUser(username)) {
+                showToast('Username already exists', 'error');
+                return;
+            }
+            db.saveUser({ username, passwordHash: hashPassword(password) });
+            showToast('Registration successful! Please login.', 'success');
+            state.authTab = 'login';
+            render();
+        }
+
+        function handleLogout() {
+            state.isAuthenticated = false;
+            state.currentUser = null;
+            state.uploadedData = null;
+            state.processedData = null;
+            state.reports = [];
+            showToast('Logged out successfully', 'info');
+            render();
+        }
+
+        // File Processing
+        function processFile(file) {
+            state.isLoading = true;
+            render();
+
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                try {
+                    let data;
+                    if (file.name.endsWith('.csv') || file.name.endsWith('.txt')) {
+                        const text = e.target.result;
+                        const lines = text.split('\n').filter(line => line.trim());
+                        const headers = lines[0].split(',').map(h => h.trim());
+                        data = lines.slice(1).map(line => {
+                            const values = line.split(',');
+                            const row = {};
+                            headers.forEach((h, i) => row[h] = values[i]?.trim() || '');
+                            return row;
+                        });
+                    } else {
+                        const workbook = XLSX.read(e.target.result, { type: 'binary' });
+                        const sheet = workbook.Sheets[workbook.SheetNames[0]];
+                        data = XLSX.utils.sheet_to_json(sheet);
+                    }
+
+                    // Check for Amount column
+                    const headers = Object.keys(data[0] || {});
+                    const amountCol = headers.find(h => h.toLowerCase().includes('amount'));
+                    
+                    if (!amountCol) {
+                        showToast('Error: "Amount" column not found in the file', 'error');
+                        state.isLoading = false;
+                        render();
+                        return;
+                    }
+
+                    // Detect GST column
+                    const gstCol = headers.find(h => 
+                        h.toLowerCase().includes('gst') || 
+                        h.toLowerCase().includes('tax')
+                    );
+                    state.gstColumnDetected = !!gstCol;
+
+                    state.uploadedData = data;
+                    processGstCalculations();
+                    showToast('File uploaded successfully!', 'success');
+                } catch (error) {
+                    showToast('Error processing file: ' + error.message, 'error');
+                }
+                state.isLoading = false;
+                render();
+            };
+
+            if (file.name.endsWith('.csv') || file.name.endsWith('.txt')) {
+                reader.readAsText(file);
+            } else {
+                reader.readAsBinaryString(file);
+            }
+        }
+
+        function processGstCalculations() {
+            if (!state.uploadedData) return;
+
+            const headers = Object.keys(state.uploadedData[0]);
+            const amountCol = headers.find(h => h.toLowerCase().includes('amount'));
+            const gstCol = headers.find(h => 
+                h.toLowerCase().includes('gst') || 
+                h.toLowerCase().includes('tax')
+            );
+
+            state.processedData = state.uploadedData.map((row, index) => {
+                const amount = parseFloat(row[amountCol]) || 0;
+                let gst, total;
+
+                if (gstCol && row[gstCol]) {
+                    gst = parseFloat(row[gstCol]) || 0;
+                } else {
+                    gst = amount * (state.selectedGstRate / 100);
+                }
+                total = amount + gst;
+
+                return {
+                    ...row,
+                    _index: index + 1,
+                    _amount: amount,
+                    _gst: gst,
+                    _total: total
+                };
+            });
+            render();
+        }
+
+        function getTotals() {
+            if (!state.processedData) return { amount: 0, gst: 0, total: 0 };
+            return state.processedData.reduce((acc, row) => ({
+                amount: acc.amount + row._amount,
+                gst: acc.gst + row._gst,
+                total: acc.total + row._total
+            }), { amount: 0, gst: 0, total: 0 });
+        }
+
+        // Report Functions
+        function saveReport() {
+            const totals = getTotals();
+            db.saveReport({
+                username: state.currentUser,
+                totalAmount: totals.amount,
+                totalGst: totals.gst,
+                grandTotal: totals.total,
+                rowCount: state.processedData.length
+            });
+            state.reports = db.getReports(state.currentUser);
+            showToast('Report saved successfully!', 'success');
+            render();
+        }
+
+        function generatePDF() {
+            const { jsPDF } = window.jspdf;
+            const doc = new jsPDF();
+            const totals = getTotals();
+
+            // Header
+            doc.setFillColor(15, 23, 42);
+            doc.rect(0, 0, 210, 40, 'F');
+            doc.setTextColor(255, 255, 255);
+            doc.setFontSize(24);
+            doc.text('GST Reporter Pro', 105, 20, { align: 'center' });
+            doc.setFontSize(12);
+            doc.text(`Generated: ${new Date().toLocaleString()}`, 105, 32, { align: 'center' });
+
+            // Reset text color
+            doc.setTextColor(0, 0, 0);
+
+            // Summary
+            doc.setFontSize(14);
+            doc.text('Summary', 14, 55);
+            doc.setFontSize(11);
+            doc.text(`Total Amount: ${formatCurrency(totals.amount)}`, 14, 65);
+            doc.text(`Total GST: ${formatCurrency(totals.gst)}`, 14, 73);
+            doc.text(`Grand Total: ${formatCurrency(totals.total)}`, 14, 81);
+
+            // Table
+            const tableData = state.processedData.map(row => [
+                row._index,
+                formatNumber(row._amount),
+                formatNumber(row._gst),
+                formatNumber(row._total)
+            ]);
+
+            doc.autoTable({
+                startY: 95,
+                head: [['#', 'Amount', 'GST', 'Total']],
+                body: tableData,
+                theme: 'striped',
+                headStyles: { fillColor: [59, 130, 246] },
+                styles: { halign: 'right' },
+                columnStyles: { 0: { halign: 'center' } }
+            });
+
+            doc.save('GST_Report.pdf');
+            showToast('PDF generated successfully!', 'success');
+        }
+
+        function downloadExcel() {
+            const exportData = state.processedData.map(row => ({
+                'S.No': row._index,
+                'Amount': row._amount,
+                'GST': row._gst,
+                'Total': row._total
+            }));
+
+            const totals = getTotals();
+            exportData.push({});
+            exportData.push({
+                'S.No': 'TOTAL',
+                'Amount': totals.amount,
+                'GST': totals.gst,
+                'Total': totals.total
+            });
+
+            const ws = XLSX.utils.json_to_sheet(exportData);
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, 'GST Report');
+            XLSX.writeFile(wb, 'GST_Report.xlsx');
+            showToast('Excel downloaded successfully!', 'success');
+        }
+
+        function clearHistory() {
+            if (confirm('Are you sure you want to clear all your report history?')) {
+                db.clearUserReports(state.currentUser);
+                state.reports = [];
+                showToast('History cleared successfully!', 'success');
+                render();
+            }
+        }
+
+        function getMonthlyData() {
+            const monthly = {};
+            state.reports.forEach(report => {
+                const month = new Date(report.date).toLocaleString('en-US', { month: 'short', year: 'numeric' });
+                if (!monthly[month]) {
+                    monthly[month] = { amount: 0, gst: 0, total: 0, count: 0 };
+                }
+                monthly[month].amount += report.totalAmount;
+                monthly[month].gst += report.totalGst;
+                monthly[month].total += report.grandTotal;
+                monthly[month].count++;
+            });
+            return Object.entries(monthly).map(([month, data]) => ({
+                month,
+                ...data
+            }));
+        }
+
+        // Render Functions
+        function renderAuthPage() {
+            return `
+                <div class="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-background via-surface to-background">
+                    <div class="w-full max-w-md animate-fade-in">
+                        <div class="text-center mb-8">
+                            <div class="inline-flex items-center justify-center w-16 h-16 bg-primary/20 rounded-2xl mb-4">
+                                <i data-lucide="file-text" class="w-8 h-8 text-primary"></i>
+                            </div>
+                            <h1 class="text-3xl font-bold bg-gradient-to-r from-primary to-success bg-clip-text text-transparent">
+                                GST Reporter Pro
+                            </h1>
+                            <p class="text-gray-400 mt-2">Professional GST Compliance Reporting Tool</p>
+                        </div>
+                        
+                        <div class="bg-surface rounded-2xl shadow-2xl border border-border overflow-hidden">
+                            <div class="flex">
+                                <button onclick="state.authTab='login';render()" 
+                                    class="flex-1 py-4 text-center font-medium transition-all ${
+                                        state.authTab === 'login' 
+                                        ? 'bg-primary text-white' 
+                                        : 'text-gray-400 hover:text-white hover:bg-border/50'
+                                    }">
+                                    <i data-lucide="log-in" class="w-4 h-4 inline mr-2"></i>Login
+                                </button>
+                                <button onclick="state.authTab='register';render()" 
+                                    class="flex-1 py-4 text-center font-medium transition-all ${
+                                        state.authTab === 'register' 
+                                        ? 'bg-primary text-white' 
+                                        : 'text-gray-400 hover:text-white hover:bg-border/50'
+                                    }">
+                                    <i data-lucide="user-plus" class="w-4 h-4 inline mr-2"></i>Register
+                                </button>
+                            </div>
+                            
+                            <div class="p-6">
+                                ${state.authTab === 'login' ? renderLoginForm() : renderRegisterForm()}
+                            </div>
+                        </div>
+                        
+                        <p class="text-center text-gray-500 text-sm mt-6">
+                            Secure • Professional • Compliant
+                        </p>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderLoginForm() {
+            return `
+                <form onsubmit="event.preventDefault();handleLogin(this.username.value,this.password.value)" class="space-y-4">
+                    <div>
+                        <label class="block text-sm font-medium text-gray-300 mb-2">Username</label>
+                        <div class="relative">
+                            <i data-lucide="user" class="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400"></i>
+                            <input type="text" name="username" required
+                                class="w-full bg-background border border-border rounded-lg py-3 pl-11 pr-4 text-white placeholder-gray-500 focus:border-primary focus:ring-1 focus:ring-primary transition-all"
+                                placeholder="Enter username">
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-gray-300 mb-2">Password</label>
+                        <div class="relative">
+                            <i data-lucide="lock" class="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400"></i>
+                            <input type="password" name="password" required
+                                class="w-full bg-background border border-border rounded-lg py-3 pl-11 pr-4 text-white placeholder-gray-500 focus:border-primary focus:ring-1 focus:ring-primary transition-all"
+                                placeholder="Enter password">
+                        </div>
+                    </div>
+                    <button type="submit" 
+                        class="w-full bg-primary hover:bg-primary/90 text-white font-medium py-3 rounded-lg transition-all flex items-center justify-center gap-2">
+                        <i data-lucide="log-in" class="w-5 h-5"></i>
+                        Sign In
+                    </button>
+                </form>
+            `;
+        }
+
+        function renderRegisterForm() {
+            return `
+                <form onsubmit="event.preventDefault();handleRegister(this.username.value,this.password.value,this.confirmPassword.value)" class="space-y-4">
+                    <div>
+                        <label class="block text-sm font-medium text-gray-300 mb-2">Username</label>
+                        <div class="relative">
+                            <i data-lucide="user" class="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400"></i>
+                            <input type="text" name="username" required minlength="3"
+                                class="w-full bg-background border border-border rounded-lg py-3 pl-11 pr-4 text-white placeholder-gray-500 focus:border-primary focus:ring-1 focus:ring-primary transition-all"
+                                placeholder="Choose username">
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-gray-300 mb-2">Password</label>
+                        <div class="relative">
+                            <i data-lucide="lock" class="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400"></i>
+                            <input type="password" name="password" required minlength="6"
+                                class="w-full bg-background border border-border rounded-lg py-3 pl-11 pr-4 text-white placeholder-gray-500 focus:border-primary focus:ring-1 focus:ring-primary transition-all"
+                                placeholder="Create password">
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-gray-300 mb-2">Confirm Password</label>
+                        <div class="relative">
+                            <i data-lucide="lock" class="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400"></i>
+                            <input type="password" name="confirmPassword" required minlength="6"
+                                class="w-full bg-background border border-border rounded-lg py-3 pl-11 pr-4 text-white placeholder-gray-500 focus:border-primary focus:ring-1 focus:ring-primary transition-all"
+                                placeholder="Confirm password">
+                        </div>
+                    </div>
+                    <button type="submit" 
+                        class="w-full bg-success hover:bg-success/90 text-white font-medium py-3 rounded-lg transition-all flex items-center justify-center gap-2">
+                        <i data-lucide="user-plus" class="w-5 h-5"></i>
+                        Create Account
+                    </button>
+                </form>
+            `;
+        }
+
+        function renderDashboard() {
+            const totals = getTotals();
+            
+            return `
+                <div class="flex min-h-screen">
+                    <!-- Sidebar -->
+                    <aside class="w-64 bg-surface border-r border-border flex-shrink-0 ${state.sidebarOpen ? '' : 'hidden lg:block'}">
+                        <div class="p-6 border-b border-border">
+                            <div class="flex items-center gap-3">
+                                <div class="w-10 h-10 bg-primary/20 rounded-xl flex items-center justify-center">
+                                    <i data-lucide="file-text" class="w-5 h-5 text-primary"></i>
+                                </div>
+                                <div>
+                                    <h1 class="font-bold text-white">GST Reporter</h1>
+                                    <p class="text-xs text-gray-400">Pro Edition</p>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <nav class="p-4 space-y-2">
+                            <a href="#" class="flex items-center gap-3 px-4 py-3 bg-primary/10 text-primary rounded-lg">
+                                <i data-lucide="layout-dashboard" class="w-5 h-5"></i>
+                                Dashboard
+                            </a>
+                            <a href="#history" class="flex items-center gap-3 px-4 py-3 text-gray-400 hover:bg-border/50 rounded-lg transition-all">
+                                <i data-lucide="history" class="w-5 h-5"></i>
+                                History
+                            </a>
+                        </nav>
+                        
+                        <div class="absolute bottom-0 left-0 w-64 p-4 border-t border-border bg-surface">
+                            <div class="flex items-center gap-3 mb-4">
+                                <div class="w-10 h-10 bg-success/20 rounded-full flex items-center justify-center">
+                                    <i data-lucide="user" class="w-5 h-5 text-success"></i>
+                                </div>
+                                <div class="flex-1 min-w-0">
+                                    <p class="text-sm font-medium text-white truncate">${state.currentUser}</p>
+                                    <p class="text-xs text-gray-400">Logged in</p>
+                                </div>
+                            </div>
+                            <button onclick="handleLogout()" 
+                                class="w-full flex items-center justify-center gap-2 px-4 py-2 bg-danger/20 text-danger rounded-lg hover:bg-danger/30 transition-all">
+                                <i data-lucide="log-out" class="w-4 h-4"></i>
+                                Logout
+                            </button>
+                        </div>
+                    </aside>
+                    
+                    <!-- Main Content -->
+                    <main class="flex-1 overflow-auto">
+                        <header class="sticky top-0 z-10 bg-background/80 backdrop-blur-xl border-b border-border px-6 py-4">
+                            <div class="flex items-center justify-between">
+                                <div>
+                                    <h2 class="text-xl font-bold text-white">Dashboard</h2>
+                                    <p class="text-sm text-gray-400">${new Date().toLocaleDateString('en-IN', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</p>
+                                </div>
+                                <button onclick="state.sidebarOpen=!state.sidebarOpen;render()" class="lg:hidden p-2 rounded-lg hover:bg-surface">
+                                    <i data-lucide="menu" class="w-6 h-6"></i>
+                                </button>
+                            </div>
+                        </header>
+                        
+                        <div class="p-6 space-y-6">
+                            <!-- File Upload Section -->
+                            <div class="bg-surface rounded-2xl border border-border p-6 animate-fade-in">
+                                <h3 class="text-lg font-semibold text-white mb-4 flex items-center gap-2">
+                                    <i data-lucide="upload-cloud" class="w-5 h-5 text-primary"></i>
+                                    Upload Data File
+                                </h3>
+                                
+                                <div id="dropzone" 
+                                    class="border-2 border-dashed border-border rounded-xl p-8 text-center cursor-pointer hover:border-primary hover:bg-primary/5 transition-all"
+                                    onclick="document.getElementById('fileInput').click()"
+                                    ondragover="event.preventDefault();this.classList.add('drag-active')"
+                                    ondragleave="this.classList.remove('drag-active')"
+                                    ondrop="event.preventDefault();this.classList.remove('drag-active');processFile(event.dataTransfer.files[0])">
+                                    <i data-lucide="file-spreadsheet" class="w-12 h-12 text-gray-400 mx-auto mb-4"></i>
+                                    <p class="text-gray-300 mb-2">Drag & drop your file here</p>
+                                    <p class="text-gray-500 text-sm">or click to browse</p>
+                                    <p class="text-gray-600 text-xs mt-4">Supports: .xlsx, .csv, .txt</p>
+                                </div>
+                                <input type="file" id="fileInput" accept=".xlsx,.csv,.txt" onchange="processFile(this.files[0])">
+                                
+                                ${!state.gstColumnDetected && state.uploadedData ? `
+                                <div class="mt-4 p-4 bg-warning/10 border border-warning/30 rounded-lg">
+                                    <p class="text-warning text-sm mb-3 flex items-center gap-2">
+                                        <i data-lucide="alert-triangle" class="w-4 h-4"></i>
+                                        No GST column detected. Please select GST rate:
+                                    </p>
+                                    <div class="flex flex-wrap gap-2">
+                                        ${[5, 12, 18, 28].map(rate => `
+                                            <button onclick="state.selectedGstRate=${rate};processGstCalculations()" 
+                                                class="px-4 py-2 rounded-lg text-sm font-medium transition-all ${
+                                                    state.selectedGstRate === rate 
+                                                    ? 'bg-primary text-white' 
+                                                    : 'bg-border text-gray-300 hover:bg-border/70'
+                                                }">
+                                                ${rate}%
+                                            </button>
+                                        `).join('')}
+                                    </div>
+                                </div>
+                                ` : ''}
+                            </div>
+                            
+                            ${state.isLoading ? `
+                                <div class="flex items-center justify-center py-12">
+                                    <div class="animate-spin rounded-full h-12 w-12 border-4 border-primary border-t-transparent"></div>
+                                </div>
+                            ` : ''}
+                            
+                            ${state.processedData ? `
+                                <!-- Summary Cards -->
+                                <div class="grid grid-cols-1 md:grid-cols-3 gap-4 animate-fade-in">
+                                    <div class="bg-gradient-to-br from-blue-500/20 to-blue-600/10 rounded-2xl border border-blue-500/30 p-6">
+                                        <div class="flex items-center justify-between mb-4">
+                                            <span class="text-blue-400 text-sm font-medium">Total Amount</span>
+                                            <div class="w-10 h-10 bg-blue-500/20 rounded-xl flex items-center justify-center">
+                                                <i data-lucide="indian-rupee" class="w-5 h-5 text-blue-400"></i>
+                                            </div>
+                                        </div>
+                                        <p class="text-2xl font-bold text-white">${formatCurrency(totals.amount)}</p>
+                                        <p class="text-blue-400/60 text-sm mt-2">${state.processedData.length} records</p>
+                                    </div>
+                                    
+                                    <div class="bg-gradient-to-br from-amber-500/20 to-amber-600/10 rounded-2xl border border-amber-500/30 p-6">
+                                        <div class="flex items-center justify-between mb-4">
+                                            <span class="text-amber-400 text-sm font-medium">Total GST</span>
+                                            <div class="w-10 h-10 bg-amber-500/20 rounded-xl flex items-center justify-center">
+                                                <i data-lucide="percent" class="w-5 h-5 text-amber-400"></i>
+                                            </div>
+                                        </div>
+                                        <p class="text-2xl font-bold text-white">${formatCurrency(totals.gst)}</p>
+                                        <p class="text-amber-400/60 text-sm mt-2">${state.selectedGstRate}% rate applied</p>
+                                    </div>
+                                    
+                                    <div class="bg-gradient-to-br from-green-500/20 to-green-600/10 rounded-2xl border border-green-500/30 p-6">
+                                        <div class="flex items-center justify-between mb-4">
+                                            <span class="text-green-400 text-sm font-medium">Grand Total</span>
+                                            <div class="w-10 h-10 bg-green-500/20 rounded-xl flex items-center justify-center">
+                                                <i data-lucide="wallet" class="w-5 h-5 text-green-400"></i>
+                                            </div>
+                                        </div>
+                                        <p class="text-2xl font-bold text-white">${formatCurrency(totals.total)}</p>
+                                        <p class="text-green-400/60 text-sm mt-2">Amount + GST</p>
+                                    </div>
+                                </div>
+                                
+                                <!-- Data Table -->
+                                <div class="bg-surface rounded-2xl border border-border overflow-hidden animate-fade-in">
+                                    <div class="p-4 border-b border-border">
+                                        <h3 class="text-lg font-semibold text-white flex items-center gap-2">
+                                            <i data-lucide="table" class="w-5 h-5 text-primary"></i>
+                                            Data Preview
+                                        </h3>
+                                    </div>
+                                    <div class="overflow-x-auto max-h-96">
+                                        <table class="w-full">
+                                            <thead class="bg-background sticky top-0">
+                                                <tr>
+                                                    <th class="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase">#</th>
+                                                    <th class="px-4 py-3 text-right text-xs font-medium text-gray-400 uppercase">Amount</th>
+                                                    <th class="px-4 py-3 text-right text-xs font-medium text-gray-400 uppercase">GST</th>
+                                                    <th class="px-4 py-3 text-right text-xs font-medium text-gray-400 uppercase">Total</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody class="divide-y divide-border">
+                                                ${state.processedData.slice(0, 50).map(row => `
+                                                    <tr class="hover:bg-border/30 transition-colors">
+                                                        <td class="px-4 py-3 text-sm text-gray-400">${row._index}</td>
+                                                        <td class="px-4 py-3 text-sm text-white text-right">${formatNumber(row._amount)}</td>
+                                                        <td class="px-4 py-3 text-sm text-amber-400 text-right">${formatNumber(row._gst)}</td>
+                                                        <td class="px-4 py-3 text-sm text-green-400 text-right font-medium">${formatNumber(row._total)}</td>
+                                                    </tr>
+                                                `).join('')}
+                                            </tbody>
+                                            <tfoot class="bg-background border-t-2 border-primary">
+                                                <tr>
+                                                    <td class="px-4 py-3 text-sm font-bold text-white">TOTAL</td>
+                                                    <td class="px-4 py-3 text-sm font-bold text-white text-right">${formatCurrency(totals.amount)}</td>
+                                                    <td class="px-4 py-3 text-sm font-bold text-amber-400 text-right">${formatCurrency(totals.gst)}</td>
+                                                    <td class="px-4 py-3 text-sm font-bold text-green-400 text-right">${formatCurrency(totals.total)}</td>
+                                                </tr>
+                                            </tfoot>
+                                        </table>
+                                        ${state.processedData.length > 50 ? `
+                                            <p class="text-center text-gray-500 text-sm py-4">Showing 50 of ${state.processedData.length} records</p>
+                                        ` : ''}
+                                    </div>
+                                </div>
+                                
+                                <!-- Charts -->
+                                <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 animate-fade-in">
+                                    <div class="bg-surface rounded-2xl border border-border p-6">
+                                        <h3 class="text-lg font-semibold text-white mb-4 flex items-center gap-2">
+                                            <i data-lucide="bar-chart-3" class="w-5 h-5 text-primary"></i>
+                                            Financial Overview
+                                        </h3>
+                                        <div id="barChart" class="h-64"></div>
+                                    </div>
+                                    
+                                    <div class="bg-surface rounded-2xl border border-border p-6">
+                                        <h3 class="text-lg font-semibold text-white mb-4 flex items-center gap-2">
+                                            <i data-lucide="pie-chart" class="w-5 h-5 text-primary"></i>
+                                            Amount vs GST Distribution
+                                        </h3>
+                                        <div id="pieChart" class="h-64"></div>
+                                    </div>
+                                </div>
+                                
+                                <!-- Action Buttons -->
+                                <div class="grid grid-cols-1 md:grid-cols-3 gap-4 animate-fade-in">
+                                    <button onclick="saveReport()" 
+                                        class="flex items-center justify-center gap-3 px-6 py-4 bg-primary hover:bg-primary/90 text-white rounded-xl font-medium transition-all shadow-lg shadow-primary/25">
+                                        <i data-lucide="save" class="w-5 h-5"></i>
+                                        Save Report
+                                    </button>
+                                    <button onclick="generatePDF()" 
+                                        class="flex items-center justify-center gap-3 px-6 py-4 bg-danger hover:bg-danger/90 text-white rounded-xl font-medium transition-all shadow-lg shadow-danger/25">
+                                        <i data-lucide="file-text" class="w-5 h-5"></i>
+                                        Generate PDF
+                                    </button>
+                                    <button onclick="downloadExcel()" 
+                                        class="flex items-center justify-center gap-3 px-6 py-4 bg-success hover:bg-success/90 text-white rounded-xl font-medium transition-all shadow-lg shadow-success/25">
+                                        <i data-lucide="file-spreadsheet" class="w-5 h-5"></i>
+                                        Download Excel
+                                    </button>
+                                </div>
+                            ` : ''}
+                            
+                            <!-- History Section -->
+                            <div id="history" class="bg-surface rounded-2xl border border-border overflow-hidden animate-fade-in">
+                                <div class="p-4 border-b border-border flex items-center justify-between">
+                                    <h3 class="text-lg font-semibold text-white flex items-center gap-2">
+                                        <i data-lucide="history" class="w-5 h-5 text-primary"></i>
+                                        Report History
+                                    </h3>
+                                    ${state.reports.length > 0 ? `
+                                        <button onclick="clearHistory()" 
+                                            class="flex items-center gap-2 px-3 py-1.5 text-sm bg-danger/20 text-danger rounded-lg hover:bg-danger/30 transition-all">
+                                            <i data-lucide="trash-2" class="w-4 h-4"></i>
+                                            Clear History
+                                        </button>
+                                    ` : ''}
+                                </div>
+                                
+                                ${state.reports.length > 0 ? `
+                                    <div class="overflow-x-auto">
+                                        <table class="w-full">
+                                            <thead class="bg-background">
+                                                <tr>
+                                                    <th class="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase">Date</th>
+                                                    <th class="px-4 py-3 text-right text-xs font-medium text-gray-400 uppercase">Amount</th>
+                                                    <th class="px-4 py-3 text-right text-xs font-medium text-gray-400 uppercase">GST</th>
+                                                    <th class="px-4 py-3 text-right text-xs font-medium text-gray-400 uppercase">Total</th>
+                                                    <th class="px-4 py-3 text-center text-xs font-medium text-gray-400 uppercase">Records</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody class="divide-y divide-border">
+                                                ${state.reports.map(report => `
+                                                    <tr class="hover:bg-border/30 transition-colors">
+                                                        <td class="px-4 py-3 text-sm text-gray-300">
+                                                            ${new Date(report.date).toLocaleDateString('en-IN')}
+                                                            <br>
+                                                            <span class="text-xs text-gray-500">
+                                                                ${new Date(report.date).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
+                                                            </span>
+                                                        </td>
+                                                        <td class="px-4 py-3 text-sm text-white text-right">${formatCurrency(report.totalAmount)}</td>
+                                                        <td class="px-4 py-3 text-sm text-amber-400 text-right">${formatCurrency(report.totalGst)}</td>
+                                                        <td class="px-4 py-3 text-sm text-green-400 text-right font-medium">${formatCurrency(report.grandTotal)}</td>
+                                                        <td class="px-4 py-3 text-sm text-gray-400 text-center">${report.rowCount}</td>
+                                                    </tr>
+                                                `).join('')}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                    
+                                    <!-- Monthly Summary -->
+                                    ${getMonthlyData().length > 0 ? `
+                                        <div class="p-4 border-t border-border">
+                                            <h4 class="text-md font-semibold text-white mb-4 flex items-center gap-2">
+                                                <i data-lucide="calendar" class="w-5 h-5 text-primary"></i>
+                                                Monthly Summary
+                                            </h4>
+                                            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                                                <div class="overflow-x-auto">
+                                                    <table class="w-full">
+                                                        <thead class="bg-background">
+                                                            <tr>
+                                                                <th class="px-3 py-2 text-left text-xs font-medium text-gray-400">Month</th>
+                                                                <th class="px-3 py-2 text-right text-xs font-medium text-gray-400">Amount</th>
+                                                                <th class="px-3 py-2 text-right text-xs font-medium text-gray-400">GST</th>
+                                                                <th class="px-3 py-2 text-right text-xs font-medium text-gray-400">Total</th>
+                                                            </tr>
+                                                        </thead>
+                                                        <tbody class="divide-y divide-border">
+                                                            ${getMonthlyData().map(m => `
+                                                                <tr>
+                                                                    <td class="px-3 py-2 text-sm text-gray-300">${m.month}</td>
+                                                                    <td class="px-3 py-2 text-sm text-white text-right">${formatCurrency(m.amount)}</td>
+                                                                    <td class="px-3 py-2 text-sm text-amber-400 text-right">${formatCurrency(m.gst)}</td>
+                                                                    <td class="px-3 py-2 text-sm text-green-400 text-right">${formatCurrency(m.total)}</td>
+                                                                </tr>
+                                                            `).join('')}
+                                                        </tbody>
+                                                    </table>
+                                                </div>
+                                                <div id="monthlyChart" class="h-48"></div>
+                                            </div>
+                                        </div>
+                                    ` : ''}
+                                ` : `
+                                    <div class="p-12 text-center">
+                                        <i data-lucide="inbox" class="w-12 h-12 text-gray-500 mx-auto mb-4"></i>
+                                        <p class="text-gray-400">No reports saved yet</p>
+                                        <p class="text-gray-500 text-sm">Upload a file and save your first report</p>
+                                    </div>
+                                `}
+                            </div>
+                        </div>
+                    </main>
+                </div>
+            `;
+        }
+
+        function renderCharts() {
+            if (!state.processedData) return;
+
+            const totals = getTotals();
+            
+            // Bar Chart
+            const barContainer = document.getElementById('barChart');
+            if (barContainer) {
+                const barData = [
+                    { name: 'Amount', value: totals.amount, fill: '#3b82f6' },
+                    { name: 'GST', value: totals.gst, fill: '#f59e0b' },
+                    { name: 'Total', value: totals.total, fill: '#22c55e' }
+                ];
+                
+                barContainer.innerHTML = `
+                    <svg viewBox="0 0 400 200" class="w-full h-full">
+                        ${barData.map((d, i) => {
+                            const maxVal = Math.max(...barData.map(b => b.value));
+                            const barHeight = (d.value / maxVal) * 140;
+                            const x = 50 + i * 110;
+                            return `
+                                <rect x="${x}" y="${160 - barHeight}" width="80" height="${barHeight}" fill="${d.fill}" rx="4" opacity="0.8">
+                                    <animate attributeName="height" from="0" to="${barHeight}" dur="0.5s" fill="freeze"/>
+                                    <animate attributeName="y" from="160" to="${160 - barHeight}" dur="0.5s" fill="freeze"/>
+                                </rect>
+                                <text x="${x + 40}" y="180" text-anchor="middle" fill="#94a3b8" font-size="11">${d.name}</text>
+                                <text x="${x + 40}" y="${150 - barHeight}" text-anchor="middle" fill="#fff" font-size="10">₹${(d.value/1000).toFixed(1)}K</text>
+                            `;
+                        }).join('')}
+                    </svg>
+                `;
+            }
+
+            // Pie Chart
+            const pieContainer = document.getElementById('pieChart');
+            if (pieContainer) {
+                const amountPercent = (totals.amount / (totals.amount + totals.gst)) * 100;
+                const gstPercent = (totals.gst / (totals.amount + totals.gst)) * 100;
+                
+                const amountAngle = (amountPercent / 100) * 360;
+                const gstAngle = (gstPercent / 100) * 360;
+                
+                const amountEndX = 100 + 60 * Math.cos((amountAngle - 90) * Math.PI / 180);
+                const amountEndY = 100 + 60 * Math.sin((amountAngle - 90) * Math.PI / 180);
+                const largeArcFlag = amountAngle > 180 ? 1 : 0;
+
+                pieContainer.innerHTML = `
+                    <svg viewBox="0 0 200 200" class="w-full h-full">
+                        <circle cx="100" cy="100" r="60" fill="#f59e0b" opacity="0.8"/>
+                        <path d="M 100 100 L 100 40 A 60 60 0 ${largeArcFlag} 1 ${amountEndX} ${amountEndY} Z" fill="#3b82f6" opacity="0.9">
+                            <animateTransform attributeName="transform" type="rotate" from="0 100 100" to="0 100 100" dur="0.5s"/>
+                        </path>
+                        <circle cx="100" cy="100" r="30" fill="#1e293b"/>
+                        <text x="100" y="95" text-anchor="middle" fill="#fff" font-size="10" font-weight="bold">Total</text>
+                        <text x="100" y="110" text-anchor="middle" fill="#fff" font-size="8">${formatCurrency(totals.amount + totals.gst)}</text>
+                        
+                        <!-- Legend -->
+                        <rect x="20" y="170" width="12" height="12" fill="#3b82f6" rx="2"/>
+                        <text x="36" y="180" fill="#94a3b8" font-size="10">Amount (${amountPercent.toFixed(1)}%)</text>
+                        <rect x="110" y="170" width="12" height="12" fill="#f59e0b" rx="2"/>
+                        <text x="126" y="180" fill="#94a3b8" font-size="10">GST (${gstPercent.toFixed(1)}%)</text>
+                    </svg>
+                `;
+            }
+
+            // Monthly Chart
+            const monthlyContainer = document.getElementById('monthlyChart');
+            if (monthlyContainer && getMonthlyData().length > 0) {
+                const monthlyData = getMonthlyData();
+                const maxVal = Math.max(...monthlyData.map(m => m.total));
+                
+                monthlyContainer.innerHTML = `
+                    <svg viewBox="0 0 400 150" class="w-full h-full">
+                        ${monthlyData.map((m, i) => {
+                            const barWidth = Math.min(60, 350 / monthlyData.length - 10);
+                            const barHeight = (m.total / maxVal) * 100;
+                            const x = 30 + i * (350 / monthlyData.length);
+                            return `
+                                <rect x="${x}" y="${120 - barHeight}" width="${barWidth}" height="${barHeight}" fill="#22c55e" rx="4" opacity="0.8">
+                                    <animate attributeName="height" from="0" to="${barHeight}" dur="0.5s" fill="freeze"/>
+                                    <animate attributeName="y" from="120" to="${120 - barHeight}" dur="0.5s" fill="freeze"/>
+                                </rect>
+                                <text x="${x + barWidth/2}" y="135" text-anchor="middle" fill="#94a3b8" font-size="9">${m.month.split(' ')[0]}</text>
+                                <text x="${x + barWidth/2}" y="${110 - barHeight}" text-anchor="middle" fill="#fff" font-size="8">₹${(m.total/1000).toFixed(0)}K</text>
+                            `;
+                        }).join('')}
+                    </svg>
+                `;
+            }
+        }
+
+        function render() {
+            const app = document.getElementById('app');
+            app.innerHTML = state.isAuthenticated ? renderDashboard() : renderAuthPage();
+            lucide.createIcons();
+            
+            if (state.isAuthenticated && state.processedData) {
+                setTimeout(renderCharts, 100);
+            }
+        }
+
+        // Initialize
+        render();
+    </script>
+</body>
+</html>
+```
+
+This comprehensive GST Reporter Pro application includes:
+
+## Features Implemented:
+
+### Authentication System
+- Login & Register tabs on the same page
+- Password hashing simulation
+- LocalStorage-based user database
+- Protected routes after login
+
+### Dashboard
+- Modern dark theme sidebar with user info
+- Logout functionality
+- Responsive design for mobile and desktop
+
+### File Upload
+- Drag & drop support
+- Supports .xlsx, .csv, .txt files
+- Automatic Amount column detection
+- GST/Tax column auto-detection
+- Manual GST rate selection (5%, 12%, 18%, 28%)
+
+### Data Processing
+- Automatic GST calculation
+- Total computation (Amount + GST)
+- Real-time updates
+
+### Summary Cards
+- Total Amount (blue)
+- Total GST (amber)
+- Grand Total (green)
+- Beautiful gradient cards with icons
+
+### Data Preview Table
+- Responsive scrollable table
+- Shows up to 50 records
+- Footer with totals
+
+### Charts
+- Bar chart showing Amount, GST, Total comparison
+- Pie chart showing Amount vs GST distribution
+- Monthly summary bar chart
+
+### Actions
+- Save Report (stores to LocalStorage)
+- Generate PDF (using jsPDF with auto-table)
+- Download Excel (using xlsx library)
+
+### History Section
+- All saved reports by current user
+- Monthly summary table
+- Monthly grand total chart
+- Clear history button
+
+### UI/UX
+- Dark theme (#0f172a background)
+- Smooth animations
+- Loading states
+- Toast notifications
+- Fully responsive
